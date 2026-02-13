@@ -49,6 +49,11 @@ export default function SettingsPage() {
   const [fetchingPresetModels, setFetchingPresetModels] = useState(false);
   const [presetModelsFetched, setPresetModelsFetched] = useState(false);
 
+  // 生成设置相关状态
+  const [generationForm] = Form.useForm();
+  const [generationLoading, setGenerationLoading] = useState(false);
+  const [generationInitialLoading, setGenerationInitialLoading] = useState(false);
+
   useEffect(() => {
     loadSettings();
     if (activeTab === 'presets') {
@@ -66,6 +71,8 @@ export default function SettingsPage() {
       // 清除旧的测试结果，因为可能是其他配置的测试结果
       setTestResult(null);
       setShowTestResult(false);
+    } else if (activeTab === 'generation') {
+      loadGenerationDefaults();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
@@ -753,6 +760,36 @@ export default function SettingsPage() {
     }
   };
 
+  // ========== 生成设置函数 ==========
+
+  const loadGenerationDefaults = async () => {
+    setGenerationInitialLoading(true);
+    try {
+      const defaults = await settingsApi.getGenerationDefaults();
+      generationForm.setFieldsValue(defaults);
+    } catch {
+      // 使用默认值
+      generationForm.setFieldsValue({
+        default_chapter_count: 60,
+        default_word_count: 3000,
+      });
+    } finally {
+      setGenerationInitialLoading(false);
+    }
+  };
+
+  const handleSaveGenerationDefaults = async (values: { default_chapter_count: number; default_word_count: number }) => {
+    setGenerationLoading(true);
+    try {
+      await settingsApi.saveGenerationDefaults(values);
+      message.success('生成设置已保存');
+    } catch {
+      message.error('保存生成设置失败');
+    } finally {
+      setGenerationLoading(false);
+    }
+  };
+
   const handleCreateFromCurrent = () => {
     const currentConfig = form.getFieldsValue();
     presetForm.setFieldsValue({
@@ -935,11 +972,6 @@ export default function SettingsPage() {
               overflow: 'hidden'
             }}
           >
-            {/* 装饰性背景元素 */}
-            <div style={{ position: 'absolute', top: -60, right: -60, width: 200, height: 200, borderRadius: '50%', background: 'rgba(255, 255, 255, 0.08)', pointerEvents: 'none' }} />
-            <div style={{ position: 'absolute', bottom: -40, left: '30%', width: 120, height: 120, borderRadius: '50%', background: 'rgba(255, 255, 255, 0.05)', pointerEvents: 'none' }} />
-            <div style={{ position: 'absolute', top: '50%', right: '15%', width: 80, height: 80, borderRadius: '50%', background: 'rgba(255, 255, 255, 0.06)', pointerEvents: 'none' }} />
-
             <Row align="middle" justify="space-between" gutter={[16, 16]} style={{ position: 'relative', zIndex: 1 }}>
               <Col xs={24} sm={12}>
                 <Space direction="vertical" size={4}>
@@ -1486,6 +1518,87 @@ export default function SettingsPage() {
                   key: 'presets',
                   label: '配置预设',
                   children: renderPresetsList(),
+                },
+                {
+                  key: 'generation',
+                  label: '生成设置',
+                  children: (
+                    <Spin spinning={generationInitialLoading}>
+                      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                        <Alert
+                          message="配置创建项目和生成章节时使用的默认参数"
+                          type="info"
+                          showIcon
+                          style={{ marginBottom: isMobile ? 8 : 16 }}
+                        />
+                        <Form
+                          form={generationForm}
+                          layout="vertical"
+                          onFinish={handleSaveGenerationDefaults}
+                          initialValues={{
+                            default_chapter_count: 60,
+                            default_word_count: 3000,
+                          }}
+                        >
+                          <Row gutter={16}>
+                            <Col xs={24} sm={12}>
+                              <Form.Item
+                                label="默认章节数"
+                                name="default_chapter_count"
+                                rules={[{ required: true, message: '请输入默认章节数' }]}
+                                tooltip="创建新项目时大纲节点的默认数量"
+                              >
+                                <InputNumber
+                                  min={1}
+                                  max={200}
+                                  style={{ width: '100%' }}
+                                  size={isMobile ? 'middle' : 'large'}
+                                  addonAfter="章"
+                                  placeholder="30"
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col xs={24} sm={12}>
+                              <Form.Item
+                                label="每章默认字数"
+                                name="default_word_count"
+                                rules={[{ required: true, message: '请输入每章默认字数' }]}
+                                tooltip="生成章节内容时的默认目标字数"
+                              >
+                                <InputNumber
+                                  min={500}
+                                  max={10000}
+                                  step={500}
+                                  style={{ width: '100%' }}
+                                  size={isMobile ? 'middle' : 'large'}
+                                  addonAfter="字"
+                                  placeholder="3000"
+                                />
+                              </Form.Item>
+                            </Col>
+                          </Row>
+
+                          <Form.Item style={{ marginBottom: 0, marginTop: isMobile ? 16 : 24 }}>
+                            <Button
+                              type="primary"
+                              size="large"
+                              icon={<SaveOutlined />}
+                              htmlType="submit"
+                              loading={generationLoading}
+                              style={{
+                                background: 'var(--color-primary)',
+                                border: 'none',
+                                minWidth: '120px',
+                                fontWeight: 500,
+                              }}
+                            >
+                              保存
+                            </Button>
+                          </Form.Item>
+                        </Form>
+                      </Space>
+                    </Spin>
+                  ),
                 },
               ]}
             />

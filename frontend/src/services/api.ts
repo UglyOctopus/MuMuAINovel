@@ -274,6 +274,13 @@ export const settingsApi = {
     api.post<unknown, APIKeyPreset>('/settings/presets/from-current', null, {
       params: { name, description }
     }),
+
+  // 生成默认值管理
+  getGenerationDefaults: () =>
+    api.get<unknown, { default_chapter_count: number; default_word_count: number }>('/settings/generation-defaults'),
+
+  saveGenerationDefaults: (data: { default_chapter_count: number; default_word_count: number }) =>
+    api.put<unknown, { default_chapter_count: number; default_word_count: number; message: string }>('/settings/generation-defaults', data),
 };
 
 export const projectApi = {

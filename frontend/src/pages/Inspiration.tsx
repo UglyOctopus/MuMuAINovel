@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, Input, Button, Space, Typography, message, Spin, Modal } from 'antd';
 import { SendOutlined, ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
-import { inspirationApi } from '../services/api';
+import { inspirationApi, settingsApi } from '../services/api';
 import { AIProjectGenerator, type GenerationConfig } from '../components/AIProjectGenerator';
 
 const { Title, Text, Paragraph } = Typography;
@@ -61,6 +61,13 @@ const Inspiration: React.FC = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  // 加载用户配置的生成默认值
+  useEffect(() => {
+    settingsApi.getGenerationDefaults().then((defaults) => {
+      setGenerationDefaults(defaults);
+    }).catch(() => {});
+  }, []);
+
   const [messages, setMessages] = useState<Message[]>([
     {
       type: 'ai',
@@ -83,6 +90,9 @@ const Inspiration: React.FC = () => {
 
   // 生成配置
   const [generationConfig, setGenerationConfig] = useState<GenerationConfig | null>(null);
+
+  // 生成默认值
+  const [generationDefaults, setGenerationDefaults] = useState({ default_chapter_count: 60, default_word_count: 3000 });
 
   // Modal hook
   const [modal, contextHolder] = Modal.useModal();
@@ -546,8 +556,8 @@ const Inspiration: React.FC = () => {
           theme: data.theme,
           genre: data.genre,
           narrative_perspective: data.narrative_perspective,
-          target_words: 100000,
-          chapter_count: 3,
+          target_words: generationDefaults.default_word_count * generationDefaults.default_chapter_count,
+          chapter_count: 3, // 每次生成的大纲节点数
           character_count: 5,
           outline_mode: data.outline_mode,
         };

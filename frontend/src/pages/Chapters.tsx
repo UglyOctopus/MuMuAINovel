@@ -3,7 +3,7 @@ import { List, Button, Modal, Form, Input, Select, message, Empty, Space, Badge,
 import { EditOutlined, FileTextOutlined, ThunderboltOutlined, LockOutlined, DownloadOutlined, SettingOutlined, FundOutlined, SyncOutlined, CheckCircleOutlined, CloseCircleOutlined, RocketOutlined, StopOutlined, InfoCircleOutlined, CaretRightOutlined, DeleteOutlined, BookOutlined, FormOutlined, PlusOutlined, ReadOutlined } from '@ant-design/icons';
 import { useStore } from '../store';
 import { useChapterSync } from '../store/hooks';
-import { projectApi, writingStyleApi, chapterApi } from '../services/api';
+import { projectApi, writingStyleApi, chapterApi, settingsApi } from '../services/api';
 import type { Chapter, ChapterUpdate, ApiError, WritingStyle, AnalysisTask, ExpansionPlanData } from '../types';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import ChapterAnalysis from '../components/ChapterAnalysis';
@@ -64,6 +64,7 @@ export default function Chapters() {
   const [availableModels, setAvailableModels] = useState<Array<{ value: string, label: string }>>([]);
   const [selectedModel, setSelectedModel] = useState<string | undefined>();
   const [batchSelectedModel, setBatchSelectedModel] = useState<string | undefined>(); // 批量生成的模型选择
+  const [defaultChapterCount, setDefaultChapterCount] = useState(5); // 默认章节数（从设置加载）
   const [temporaryNarrativePerspective, setTemporaryNarrativePerspective] = useState<string | undefined>(); // 临时人称选择
   const [analysisVisible, setAnalysisVisible] = useState(false);
   const [analysisChapterId, setAnalysisChapterId] = useState<string | null>(null);
@@ -114,6 +115,24 @@ export default function Chapters() {
 
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // 加载用户配置的默认字数（优先级：localStorage > 用户设置 > 硬编码默认值）
+  useEffect(() => {
+    // 如果 localStorage 中已有缓存，则不覆盖
+    const cached = localStorage.getItem(WORD_COUNT_CACHE_KEY);
+    if (cached) return;
+
+    settingsApi.getGenerationDefaults().then((defaults) => {
+      if (defaults.default_word_count && defaults.default_word_count !== DEFAULT_WORD_COUNT) {
+        setTargetWordCount(defaults.default_word_count);
+      }
+      if (defaults.default_chapter_count) {
+        setDefaultChapterCount(defaults.default_chapter_count);
+      }
+    }).catch(() => {
+      // 忽略错误，使用硬编码默认值
+    });
   }, []);
 
   // 处理文本选中 - 检测选中文本并显示浮动工具栏
@@ -1207,7 +1226,7 @@ export default function Chapters() {
     // 重置表单并设置初始值（使用缓存的字数）
     batchForm.setFieldsValue({
       startChapterNumber: firstIncompleteChapter.chapter_number,
-      count: 5,
+      count: defaultChapterCount,
       enableAnalysis: false,
       styleId: selectedStyleId,
       targetWordCount: getCachedWordCount(),
@@ -2669,7 +2688,7 @@ export default function Chapters() {
             onFinish={handleBatchGenerate}
             initialValues={{
               startChapterNumber: sortedChapters.find(ch => !ch.content || ch.content.trim() === '')?.chapter_number || 1,
-              count: 5,
+              count: defaultChapterCount,
               enableAnalysis: true,
               styleId: selectedStyleId,
               targetWordCount: getCachedWordCount(),

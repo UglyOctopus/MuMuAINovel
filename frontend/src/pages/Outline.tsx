@@ -5,7 +5,7 @@ import { useStore } from '../store';
 import { useOutlineSync } from '../store/hooks';
 import { SSEPostClient } from '../utils/sseClient';
 import { SSEProgressModal } from '../components/SSEProgressModal';
-import { outlineApi, chapterApi, projectApi, characterApi } from '../services/api';
+import { outlineApi, chapterApi, projectApi, characterApi, settingsApi } from '../services/api';
 import type { OutlineExpansionResponse, BatchOutlineExpansionResponse, ChapterPlanItem, ApiError, Character } from '../types';
 
 // 大纲生成请求数据类型
@@ -113,6 +113,9 @@ export default function Outline() {
   const [sseMessage, setSSEMessage] = useState('');
   const [sseModalVisible, setSSEModalVisible] = useState(false);
 
+  // 生成默认值
+  const [defaultChapterCount, setDefaultChapterCount] = useState(5);
+
   useEffect(() => {
     const handleResize = () => {
       setIsMobile(window.innerWidth <= 768);
@@ -120,6 +123,13 @@ export default function Outline() {
 
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // 加载用户配置的生成默认值
+  useEffect(() => {
+    settingsApi.getGenerationDefaults().then((defaults) => {
+      setDefaultChapterCount(defaults.default_chapter_count);
+    }).catch(() => {});
   }, []);
 
   // 使用同步 hooks
@@ -597,7 +607,7 @@ export default function Outline() {
           style={{ marginTop: 16 }}
           initialValues={{
             mode: initialMode,
-            chapter_count: 5,
+            chapter_count: defaultChapterCount,
             narrative_perspective: currentProject.narrative_perspective || '第三人称',
             plot_stage: 'development',
             keep_existing: true,

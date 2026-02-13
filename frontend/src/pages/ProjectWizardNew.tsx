@@ -5,9 +5,10 @@ import {
   Row, Col, Typography, Space, message, Radio
 } from 'antd';
 import {
-  RocketOutlined, ArrowLeftOutlined, CheckCircleOutlined
+  RocketOutlined, ArrowLeftOutlined
 } from '@ant-design/icons';
 import { AIProjectGenerator, type GenerationConfig } from '../components/AIProjectGenerator';
+import { settingsApi } from '../services/api';
 import type { WizardBasicInfo } from '../types';
 
 const { TextArea } = Input;
@@ -30,6 +31,19 @@ export default function ProjectWizardNew() {
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // 加载用户配置的生成默认值
+  useEffect(() => {
+    settingsApi.getGenerationDefaults().then((defaults) => {
+      form.setFieldsValue({
+        chapter_count: defaults.default_chapter_count,
+        target_words: defaults.default_word_count * defaults.default_chapter_count,
+      });
+    }).catch(() => {
+      // 使用硬编码默认值（已在 initialValues 中设置）
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 检查URL参数,如果有project_id则恢复生成
@@ -82,7 +96,7 @@ export default function ProjectWizardNew() {
       genre: values.genre,
       narrative_perspective: values.narrative_perspective,
       target_words: values.target_words || 100000,
-      chapter_count: 3, // 默认生成3章大纲
+      chapter_count: 3, // 每次生成的大纲节点数，过多会导致AI输出截断
       character_count: values.character_count || 5,
       outline_mode: values.outline_mode || 'one-to-many', // 添加大纲模式
     };
@@ -118,11 +132,11 @@ export default function ProjectWizardNew() {
         onFinish={handleAutoGenerate}
         initialValues={{
           genre: ['玄幻'],
-          chapter_count: 30,
+          chapter_count: 60,
           narrative_perspective: '第三人称',
           character_count: 5,
-          target_words: 100000,
-          outline_mode: 'one-to-one', // 默认为传统模式（1-1）
+          target_words: 65000,
+          outline_mode: 'one-to-one',
         }}
       >
         <Form.Item
@@ -194,25 +208,18 @@ export default function ProjectWizardNew() {
             <Row gutter={16}>
               <Col xs={24} sm={12}>
                 <Card
-                  hoverable
                   style={{
-                    borderColor: form.getFieldValue('outline_mode') === 'one-to-one' ? 'var(--color-primary)' : 'var(--color-border)',
                     borderWidth: 2,
                     height: '100%',
                   }}
-                  onClick={() => form.setFieldValue('outline_mode', 'one-to-one')}
                 >
                   <Radio value="one-to-one" style={{ width: '100%' }}>
                     <Space direction="vertical" size={4} style={{ width: '100%' }}>
                       <div style={{ fontSize: 16, fontWeight: 'bold' }}>
-                        <CheckCircleOutlined style={{ marginRight: 8, color: 'var(--color-success)' }} />
                         传统模式 (1→1)
                       </div>
                       <div style={{ fontSize: 12, color: '#666' }}>
                         一个大纲对应一个章节，简单直接
-                      </div>
-                      <div style={{ fontSize: 11, color: '#999' }}>
-                        💡 适合：简单剧情、快速创作、短篇小说
                       </div>
                     </Space>
                   </Radio>
@@ -221,25 +228,18 @@ export default function ProjectWizardNew() {
 
               <Col xs={24} sm={12}>
                 <Card
-                  hoverable
                   style={{
-                    borderColor: form.getFieldValue('outline_mode') === 'one-to-many' ? 'var(--color-primary)' : 'var(--color-border)',
                     borderWidth: 2,
                     height: '100%',
                   }}
-                  onClick={() => form.setFieldValue('outline_mode', 'one-to-many')}
                 >
                   <Radio value="one-to-many" style={{ width: '100%' }}>
                     <Space direction="vertical" size={4} style={{ width: '100%' }}>
                       <div style={{ fontSize: 16, fontWeight: 'bold' }}>
-                        <CheckCircleOutlined style={{ marginRight: 8, color: 'var(--color-success)' }} />
                         细化模式 (1→N) 推荐
                       </div>
                       <div style={{ fontSize: 12, color: '#666' }}>
                         一个大纲可展开为多个章节，灵活控制
-                      </div>
-                      <div style={{ fontSize: 11, color: '#999' }}>
-                        💡 适合：复杂剧情、长篇创作、需要细化控制
                       </div>
                     </Space>
                   </Radio>
@@ -281,19 +281,37 @@ export default function ProjectWizardNew() {
           </Col>
         </Row>
 
-        <Form.Item
-          label="目标字数"
-          name="target_words"
-          rules={[{ required: true, message: '请输入目标字数' }]}
-        >
-          <InputNumber
-            min={10000}
-            style={{ width: '100%' }}
-            size="large"
-            addonAfter="字"
-            placeholder="整部小说的目标字数"
-          />
-        </Form.Item>
+        <Row gutter={16}>
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label="章节数"
+              name="chapter_count"
+              rules={[{ required: true, message: '请输入章节数' }]}
+            >
+              <InputNumber
+                min={1}
+                max={200}
+                style={{ width: '100%' }}
+                size="large"
+                addonAfter="章"
+              />
+            </Form.Item>
+          </Col>
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label="目标字数"
+              name="target_words"
+              rules={[{ required: true, message: '请输入目标字数' }]}
+            >
+              <InputNumber
+                min={10000}
+                style={{ width: '100%' }}
+                size="large"
+                addonAfter="字"
+              />
+            </Form.Item>
+          </Col>
+        </Row>
 
         <Form.Item>
           <Space direction="vertical" style={{ width: '100%' }} size={12}>

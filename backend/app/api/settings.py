@@ -28,6 +28,16 @@ logger = get_logger(__name__)
 
 router = APIRouter(prefix="/settings", tags=["设置管理"])
 
+# Gemini 预定义模型列表（API 获取失败时作为兜底）
+GEMINI_FALLBACK_MODELS = [
+    {"value": "gemini-2.0-flash", "label": "Gemini 2.0 Flash", "description": "快速高效，适合大多数任务"},
+    {"value": "gemini-2.0-flash-lite", "label": "Gemini 2.0 Flash Lite", "description": "轻量版，速度最快、成本最低"},
+    {"value": "gemini-2.0-pro", "label": "Gemini 2.0 Pro", "description": "最强性能，适合复杂推理"},
+    {"value": "gemini-1.5-pro", "label": "Gemini 1.5 Pro", "description": "长上下文支持，最高200万tokens"},
+    {"value": "gemini-1.5-flash", "label": "Gemini 1.5 Flash", "description": "快速响应，性价比高"},
+    {"value": "gemini-1.5-flash-8b", "label": "Gemini 1.5 Flash 8B", "description": "轻量版，适合简单任务"},
+]
+
 
 def read_env_defaults() -> Dict[str, Any]:
     """从.env文件读取默认配置（仅读取，不修改）"""
@@ -341,15 +351,22 @@ async def get_available_models(
             elif provider == "gemini":
                 # Gemini models API
                 url = f"{api_base_url.rstrip('/')}/models?key={api_key}"
-                response = await client.get(url)
-                response.raise_for_status()
-                data = response.json()
-                models = []
-                for m in data.get("models", []):
-                    if "generateContent" in m.get("supportedGenerationMethods", []):
-                        mid = m.get("name", "").replace("models/", "")
-                        models.append({"value": mid, "label": m.get("displayName", mid), "description": ""})
-                return {"provider": provider, "models": models, "count": len(models)}
+                try:
+                    response = await client.get(url)
+                    response.raise_for_status()
+                    data = response.json()
+                    models = []
+                    for m in data.get("models", []):
+                        if "generateContent" in m.get("supportedGenerationMethods", []):
+                            mid = m.get("name", "").replace("models/", "")
+                            models.append({"value": mid, "label": m.get("displayName", mid), "description": ""})
+                    if models:
+                        return {"provider": provider, "models": models, "count": len(models)}
+                except Exception as e:
+                    logger.warning(f"从 Gemini API 获取模型列表失败，使用预定义列表: {e}")
+                # API 获取失败或为空时，返回预定义模型列表
+                logger.info("使用 Gemini 预定义模型列表")
+                return {"provider": provider, "models": GEMINI_FALLBACK_MODELS, "count": len(GEMINI_FALLBACK_MODELS)}
             
             else:
                 raise HTTPException(status_code=400, detail=f"不支持的提供商: {provider}")
@@ -1065,6 +1082,72 @@ async def test_preset(
     
     logger.info(f"用户 {user.user_id} 测试预设: {target_preset['name']}")
     return await test_api_connection(test_request)
+
+
+class GenerationDefaultsRequest(BaseModel):
+    """生成默认值请求模型"""
+    default_chapter_count: int = 60
+    default_word_count: int = 3000
+
+
+@router.get("/generation-defaults")
+async def get_generation_defaults(
+    user: User = Depends(require_login),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    获取生成默认值（章节数、每章字数）
+
+    从 preferences JSON 字段中读取，如果不存在则返回默认值
+    """
+    settings = await get_user_settings(user.user_id, db)
+
+    try:
+        prefs = json.loads(settings.preferences or '{}')
+    except json.JSONDecodeError:
+        prefs = {}
+
+    generation_defaults = prefs.get('generation_defaults', {})
+
+    return {
+        "default_chapter_count": generation_defaults.get("default_chapter_count", 60),
+        "default_word_count": generation_defaults.get("default_word_count", 3000),
+    }
+
+
+@router.put("/generation-defaults")
+async def save_generation_defaults(
+    data: GenerationDefaultsRequest,
+    user: User = Depends(require_login),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    保存生成默认值（章节数、每章字数）
+
+    将生成默认值写入 preferences JSON 字段
+    """
+    settings = await get_user_settings(user.user_id, db)
+
+    try:
+        prefs = json.loads(settings.preferences or '{}')
+    except json.JSONDecodeError:
+        prefs = {}
+
+    prefs['generation_defaults'] = {
+        "default_chapter_count": data.default_chapter_count,
+        "default_word_count": data.default_word_count,
+    }
+
+    settings.preferences = json.dumps(prefs, ensure_ascii=False)
+    await db.commit()
+
+    logger.info(f"用户 {user.user_id} 更新生成默认值: 章节数={data.default_chapter_count}, 每章字数={data.default_word_count}")
+
+    return {
+        "default_chapter_count": data.default_chapter_count,
+        "default_word_count": data.default_word_count,
+        "message": "生成默认值已保存",
+    }
 
 
 @router.post("/presets/from-current", response_model=PresetResponse)
