@@ -69,7 +69,7 @@ services:
       - APP_VERSION=${APP_VERSION:-1.0.0}
       - APP_HOST=${APP_HOST:-0.0.0.0}
       - APP_PORT=8000
-      - DEBUG=${DEBUG:-false}
+      - DEBUG=${DEBUG:-true}
       
       # 数据库配置
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-mumuai}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-mumuai_novel}
@@ -108,7 +108,7 @@ services:
       - LINUXDO_CLIENT_ID=${LINUXDO_CLIENT_ID:-11111}
       - LINUXDO_CLIENT_SECRET=${LINUXDO_CLIENT_SECRET:-11111}
       - LINUXDO_REDIRECT_URI=${LINUXDO_REDIRECT_URI:-http://localhost:8000/api/auth/linuxdo/callback}
-      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:8000}
+      - FRONTEND_URL=${FRONTEND_URL:-http://10.20.0.113:8000}
       
       # 本地账户登录配置
       - LOCAL_AUTH_ENABLED=${LOCAL_AUTH_ENABLED:-true}

@@ -98,9 +98,9 @@ export default function SettingsPage() {
         setHasSettings(false);
         setIsDefaultSettings(true);
         form.setFieldsValue({
-          api_provider: 'openai',
-          api_base_url: 'https://api.openai.com/v1',
-          llm_model: 'gpt-4',
+          api_provider: 'gemini',
+          api_base_url: 'https://generativelanguage.googleapis.com/v1beta',
+          llm_model: 'gemini-2.0-flash',
           temperature: 0.7,
           max_tokens: 2000,
         });
@@ -241,10 +241,10 @@ export default function SettingsPage() {
       cancelText: '取消',
       onOk: () => {
         form.setFieldsValue({
-          api_provider: 'openai',
+          api_provider: 'gemini',
           api_key: '',
-          api_base_url: 'https://api.openai.com/v1',
-          llm_model: 'gpt-4',
+          api_base_url: 'https://generativelanguage.googleapis.com/v1beta',
+          llm_model: 'gemini-2.0-flash',
           temperature: 0.7,
           max_tokens: 2000,
         });
@@ -421,8 +421,8 @@ export default function SettingsPage() {
       setEditingPreset(null);
       presetForm.resetFields();
       presetForm.setFieldsValue({
-        api_provider: 'openai',
-        api_base_url: 'https://api.openai.com/v1',
+        api_provider: 'gemini',
+        api_base_url: 'https://generativelanguage.googleapis.com/v1beta',
         temperature: 0.7,
         max_tokens: 2000,
       });

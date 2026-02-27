@@ -1249,17 +1249,17 @@ async def outline_generator(
     db: AsyncSession,
     user_ai_service: AIService
 ) -> AsyncGenerator[str, None]:
-    """大纲生成流式生成器 - 向导仅生成大纲节点，不展开章节（避免等待过久）"""
+    """大纲生成流式生成器 - 分批生成大纲节点，每批3个，循环直到达到目标数量"""
     db_committed = False
     # 初始化标准进度追踪器
     tracker = WizardProgressTracker("大纲")
-    
+
     try:
         yield await tracker.start()
-        
+
         project_id = data.get("project_id")
-        # 向导固定生成3个大纲节点（不展开）
-        outline_count = data.get("chapter_count", 3)
+        total_outline_count = int(data.get("chapter_count", 60))
+        batch_size = 3  # 每批生成3个大纲节点，防止AI输出截断
         narrative_perspective = data.get("narrative_perspective")
         target_words = data.get("target_words", 100000)
         requirements = data.get("requirements", "")
@@ -1267,7 +1267,10 @@ async def outline_generator(
         model = data.get("model")
         enable_mcp = data.get("enable_mcp", True)  # 默认启用MCP
         user_id = data.get("user_id")  # 从中间件注入
-        
+
+        total_batches = (total_outline_count + batch_size - 1) // batch_size
+        logger.info(f"大纲分批生成计划: 总共{total_outline_count}个节点，分{total_batches}批，每批{batch_size}个")
+
         # 获取项目信息
         yield await tracker.loading("加载项目信息...", 0.3)
         result = await db.execute(
@@ -1277,120 +1280,186 @@ async def outline_generator(
         if not project:
             yield await tracker.error("项目不存在", 404)
             return
-        
+
         # 获取角色信息
         yield await tracker.loading("加载角色信息...", 0.8)
         result = await db.execute(
             select(Character).where(Character.project_id == project_id)
         )
         characters = result.scalars().all()
-        
+
         characters_info = "\n".join([
             f"- {char.name} ({'组织' if char.is_organization else '角色'}, {char.role_type}): {char.personality[:100] if char.personality else '暂无描述'}"
             for char in characters
         ])
-        
-        # 准备提示词
-        yield await tracker.preparing(f"准备生成{outline_count}个大纲节点...")
-        
-        outline_requirements = f"{requirements}\n\n【重要说明】这是小说的开局部分，请生成{outline_count}个大纲节点，重点关注：\n"
-        outline_requirements += "1. 引入主要角色和世界观设定\n"
-        outline_requirements += "2. 建立主线冲突和故事钩子\n"
-        outline_requirements += "3. 展开初期情节，为后续发展埋下伏笔\n"
-        outline_requirements += "4. 不要试图完结故事，这只是开始部分\n"
-        outline_requirements += "5. 不要在JSON字符串值中使用中文引号（""''），请使用【】或《》标记\n"
-        
-        # 获取自定义提示词模板
-        template = await PromptService.get_template("OUTLINE_CREATE", user_id, db)
-        outline_prompt = PromptService.format_prompt(
-            template,
-            title=project.title,
-            theme=project.theme or "未设定",
-            genre=project.genre or "通用",
-            chapter_count=outline_count,
-            narrative_perspective=narrative_perspective,
-            target_words=target_words // 10,  # 开局约占总字数的1/10
-            time_period=project.world_time_period or "未设定",
-            location=project.world_location or "未设定",
-            atmosphere=project.world_atmosphere or "未设定",
-            rules=project.world_rules or "未设定",
-            characters_info=characters_info or "暂无角色信息",
-            mcp_references="",
-            requirements=outline_requirements
-        )
-        
-        # 流式生成大纲
-        estimated_total = 1000
-        accumulated_text = ""
-        chunk_count = 0
-        
-        yield await tracker.generating(current_chars=0, estimated_total=estimated_total)
-        
-        async for chunk in user_ai_service.generate_text_stream(
-            prompt=outline_prompt,
-            provider=provider,
-            model=model,
-        ):
-            chunk_count += 1
-            accumulated_text += chunk
-            
-            # 发送内容块
-            yield await tracker.generating_chunk(chunk)
-            
-            # 定期更新进度
-            current_len = len(accumulated_text)
-            if chunk_count % 10 == 0:
-                yield await tracker.generating(
-                    current_chars=current_len,
-                    estimated_total=estimated_total
-                )
-            
-            # 每20个块发送心跳
-            if chunk_count % 20 == 0:
-                yield await tracker.heartbeat()
-        
-        # 解析大纲结果 - 使用统一的JSON清洗方法
-        yield await tracker.parsing("解析大纲数据...")
-        
-        try:
-            cleaned_text = user_ai_service._clean_json_response(accumulated_text)
-            outline_data = json.loads(cleaned_text)
-            if not isinstance(outline_data, list):
-                outline_data = [outline_data]
-        except json.JSONDecodeError as e:
-            logger.error(f"大纲JSON解析失败: {e}")
-            yield await tracker.error("大纲生成失败，请重试")
-            return
-        
-        # 保存大纲到数据库
-        yield await tracker.saving("保存大纲到数据库...")
+
+        # 分批生成大纲
+        yield await tracker.preparing(f"准备分批生成{total_outline_count}个大纲节点（每批{batch_size}个，共{total_batches}批）...")
+
         created_outlines = []
-        for index, outline_item in enumerate(outline_data[:outline_count], 1):
-            outline = Outline(
-                project_id=project_id,
-                title=outline_item.get("title", f"第{index}节"),
-                content=outline_item.get("summary", outline_item.get("content", "")),
-                structure=json.dumps(outline_item, ensure_ascii=False),
-                order_index=index
+        all_outline_data = []
+
+        for batch_num in range(total_batches):
+            remaining = total_outline_count - len(created_outlines)
+            current_batch_size = min(batch_size, remaining)
+            start_index = len(created_outlines) + 1
+
+            logger.info(f"开始生成第{batch_num + 1}/{total_batches}批，大纲节点范围: {start_index}-{start_index + current_batch_size - 1}")
+
+            yield await tracker.generating(
+                current_chars=len(created_outlines),
+                estimated_total=total_outline_count,
+                message=f"正在生成第{batch_num + 1}/{total_batches}批（已完成{len(created_outlines)}/{total_outline_count}个节点）..."
             )
-            db.add(outline)
-            created_outlines.append(outline)
-        
-        await db.flush()  # 获取大纲ID
-        for outline in created_outlines:
-            await db.refresh(outline)
-        
-        logger.info(f"✅ 成功创建{len(created_outlines)}个大纲节点")
-        
+
+            # 构建已有大纲的摘要（供AI参考上下文）
+            existing_summary = ""
+            if created_outlines:
+                existing_summary = "\n\n【已生成的大纲节点（请勿重复，继续往后写）】\n"
+                for o in created_outlines:
+                    existing_summary += f"- 第{o.order_index}节: {o.title} - {o.content[:80] if o.content else ''}\n"
+
+            # 根据批次位置调整提示词
+            if batch_num == 0:
+                position_hint = "这是小说的开局部分"
+                focus_points = (
+                    "1. 引入主要角色和世界观设定\n"
+                    "2. 建立主线冲突和故事钩子\n"
+                    "3. 展开初期情节，为后续发展埋下伏笔\n"
+                    "4. 不要试图完结故事，这只是开始部分\n"
+                )
+            elif batch_num < total_batches - 1:
+                position_hint = f"这是小说的中间部分（第{start_index}-{start_index + current_batch_size - 1}节，共{total_outline_count}节）"
+                focus_points = (
+                    "1. 承接前面的情节发展，推进主线剧情\n"
+                    "2. 加深角色之间的冲突与关系\n"
+                    "3. 设置新的悬念和转折\n"
+                    "4. 不要重复已有大纲的内容\n"
+                )
+            else:
+                position_hint = f"这是小说的后期部分（第{start_index}-{start_index + current_batch_size - 1}节，共{total_outline_count}节）"
+                focus_points = (
+                    "1. 推动情节走向高潮\n"
+                    "2. 解开之前埋下的伏笔\n"
+                    "3. 处理主要矛盾冲突\n"
+                    "4. 为故事结局做铺垫（但不要直接结束全书）\n"
+                )
+
+            outline_requirements = (
+                f"{requirements}\n\n"
+                f"【重要说明】{position_hint}，请生成{current_batch_size}个大纲节点（编号从第{start_index}节开始），重点关注：\n"
+                f"{focus_points}"
+                f"5. 不要在JSON字符串值中使用中文引号（\u201c\u201d\u2018\u2019），请使用【】或《》标记\n"
+                f"{existing_summary}"
+            )
+
+            # 获取自定义提示词模板
+            template = await PromptService.get_template("OUTLINE_CREATE", user_id, db)
+            outline_prompt = PromptService.format_prompt(
+                template,
+                title=project.title,
+                theme=project.theme or "未设定",
+                genre=project.genre or "通用",
+                chapter_count=current_batch_size,
+                narrative_perspective=narrative_perspective,
+                target_words=target_words // total_outline_count * current_batch_size,
+                time_period=project.world_time_period or "未设定",
+                location=project.world_location or "未设定",
+                atmosphere=project.world_atmosphere or "未设定",
+                rules=project.world_rules or "未设定",
+                characters_info=characters_info or "暂无角色信息",
+                mcp_references="",
+                requirements=outline_requirements
+            )
+
+            # 流式生成当前批次
+            accumulated_text = ""
+            chunk_count = 0
+            estimated_total = 1000
+
+            async for chunk in user_ai_service.generate_text_stream(
+                prompt=outline_prompt,
+                provider=provider,
+                model=model,
+            ):
+                chunk_count += 1
+                accumulated_text += chunk
+
+                # 发送内容块
+                yield await tracker.generating_chunk(chunk)
+
+                # 定期更新进度
+                if chunk_count % 10 == 0:
+                    yield await tracker.generating(
+                        current_chars=len(accumulated_text),
+                        estimated_total=estimated_total,
+                        message=f"第{batch_num + 1}/{total_batches}批生成中..."
+                    )
+
+                # 每20个块发送心跳
+                if chunk_count % 20 == 0:
+                    yield await tracker.heartbeat()
+
+            # 解析当前批次的大纲结果
+            yield await tracker.parsing(f"解析第{batch_num + 1}批大纲数据...")
+
+            try:
+                cleaned_text = user_ai_service._clean_json_response(accumulated_text)
+                batch_outline_data = json.loads(cleaned_text)
+                if not isinstance(batch_outline_data, list):
+                    batch_outline_data = [batch_outline_data]
+            except json.JSONDecodeError as e:
+                logger.error(f"第{batch_num + 1}批大纲JSON解析失败: {e}")
+                if len(created_outlines) > 0:
+                    logger.warning(f"已成功生成{len(created_outlines)}个节点，第{batch_num + 1}批失败，使用已有结果")
+                    yield await tracker.generating(
+                        current_chars=len(created_outlines),
+                        estimated_total=total_outline_count,
+                        message=f"第{batch_num + 1}批解析失败，使用已生成的{len(created_outlines)}个节点继续..."
+                    )
+                    break
+                else:
+                    yield await tracker.error("大纲生成失败，请重试")
+                    return
+
+            # 保存当前批次的大纲到数据库
+            for index, outline_item in enumerate(batch_outline_data[:current_batch_size]):
+                actual_index = start_index + index
+                outline = Outline(
+                    project_id=project_id,
+                    title=outline_item.get("title", f"第{actual_index}节"),
+                    content=outline_item.get("summary", outline_item.get("content", "")),
+                    structure=json.dumps(outline_item, ensure_ascii=False),
+                    order_index=actual_index
+                )
+                db.add(outline)
+                created_outlines.append(outline)
+                all_outline_data.append(outline_item)
+
+            await db.flush()
+            # 刷新当前批次新建的大纲对象
+            for o in created_outlines[-(len(batch_outline_data[:current_batch_size])):]:
+                await db.refresh(o)
+
+            logger.info(f"✅ 第{batch_num + 1}批完成，本批生成{len(batch_outline_data[:current_batch_size])}个节点，累计{len(created_outlines)}个")
+
+            yield await tracker.generating(
+                current_chars=len(created_outlines),
+                estimated_total=total_outline_count,
+                message=f"已完成{len(created_outlines)}/{total_outline_count}个大纲节点"
+            )
+
+        logger.info(f"✅ 分批生成完成，共创建{len(created_outlines)}个大纲节点")
+
         # 🎭 角色校验：检查大纲structure中的characters是否存在对应角色
         yield await tracker.saving("🎭 校验角色信息...", 0.5)
         try:
             from app.services.auto_character_service import get_auto_character_service
-            
+
             auto_char_service = get_auto_character_service(user_ai_service)
             char_check_result = await auto_char_service.check_and_create_missing_characters(
                 project_id=project_id,
-                outline_data_list=outline_data[:outline_count],
+                outline_data_list=all_outline_data,
                 db=db,
                 user_id=user_id,
                 enable_mcp=enable_mcp
@@ -1404,16 +1473,16 @@ async def outline_generator(
                 )
         except Exception as e:
             logger.error(f"⚠️ 向导大纲角色校验失败（不影响主流程）: {e}")
-        
+
         # 🏛️ 组织校验：检查大纲structure中的characters（type=organization）是否存在对应组织
         yield await tracker.saving("🏛️ 校验组织信息...", 0.55)
         try:
             from app.services.auto_organization_service import get_auto_organization_service
-            
+
             auto_org_service = get_auto_organization_service(user_ai_service)
             org_check_result = await auto_org_service.check_and_create_missing_organizations(
                 project_id=project_id,
-                outline_data_list=outline_data[:outline_count],
+                outline_data_list=all_outline_data,
                 db=db,
                 user_id=user_id,
                 enable_mcp=enable_mcp

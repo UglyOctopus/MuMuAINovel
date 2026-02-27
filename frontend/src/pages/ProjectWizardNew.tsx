@@ -96,7 +96,7 @@ export default function ProjectWizardNew() {
       genre: values.genre,
       narrative_perspective: values.narrative_perspective,
       target_words: values.target_words || 100000,
-      chapter_count: 3, // 每次生成的大纲节点数，过多会导致AI输出截断
+      chapter_count: values.chapter_count || 60, // 用户设置的目标章节数
       character_count: values.character_count || 5,
       outline_mode: values.outline_mode || 'one-to-many', // 添加大纲模式
     };

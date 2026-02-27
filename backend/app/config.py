@@ -73,8 +73,8 @@ class Settings(BaseSettings):
     gemini_base_url: Optional[str] = None
     anthropic_api_key: Optional[str] = None
     anthropic_base_url: Optional[str] = None
-    default_ai_provider: str = "openai"
-    default_model: str = "gpt-4"
+    default_ai_provider: str = "gemini"
+    default_model: str = "gemini-2.0-flash"
     default_temperature: float = 0.7
     default_max_tokens: int = 32000
     
