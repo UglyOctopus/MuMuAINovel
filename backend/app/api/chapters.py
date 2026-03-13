@@ -1622,13 +1622,32 @@ async def generate_chapter_content_stream(
 确保在整个章节创作过程中始终保持风格的一致性。"""
                     logger.info(f"✅ 已将写作风格注入系统提示词（{len(style_content)}字符）")
                 
-                # 🔢 计算 max_tokens 限制
-                # 中文字符约 1.5-2 个 token，使用 2.5 倍系数确保有足够空间完成段落
-                # 同时设置上限防止过长，下限确保基本可用
-                calculated_max_tokens = int(target_word_count * 3)
-                calculated_max_tokens = max(2000, min(calculated_max_tokens, 16000))  # 限制在 2000-16000 之间
-                logger.info(f"📊 目标字数: {target_word_count}, 计算 max_tokens: {calculated_max_tokens}")
-                
+                # 🔢 计算安全的 max_tokens 限制
+                # 使用更保守的估算，确保有足够空间生成完整章节
+                calculated_max_tokens = _calculate_safe_max_tokens(
+                    target_word_count=target_word_count,
+                    prompt_length=len(prompt),
+                    model=model_name
+                )
+                calculated_max_tokens = max(4000, min(calculated_max_tokens, 25000))  # 设置合理范围
+                logger.info(f"📊 目标字数: {target_word_count}, 安全 max_tokens: {calculated_max_tokens}")
+
+                # === Token预警检查 ===
+                model_name = custom_model or "gpt-4"
+                context_info = f"项目: {project.title}, 章节: 第{current_chapter.chapter_number}章"
+
+                # 估算token使用量
+                token_estimate = _estimate_token_usage(prompt, context_info, target_word_count, model_name)
+
+                # 检查token是否充足（预留20%缓冲）
+                if token_estimate["usage_percentage"] > 80:
+                    warning_msg = f"❌ Token不足: 预估使用{token_estimate['total_tokens']}token，超过模型限制({token_estimate['model_limit']})的80%"
+                    logger.error(warning_msg)
+                    yield await tracker.error(warning_msg, 400)
+                    return
+
+                logger.info(f"✅ Token充足: 预估使用{token_estimate['total_tokens']}token，占模型限制的{token_estimate['usage_percentage']:.1f}%")
+
                 # 准备生成参数
                 generate_kwargs = {
                     "prompt": prompt,
@@ -1672,9 +1691,57 @@ async def generate_chapter_content_stream(
                     
                     await asyncio.sleep(0)  # 让出控制权
                 
+                # === 内容完整性检查 ===
+                # 检查生成内容是否完整
+                min_acceptable_words = max(500, int(target_word_count * 0.7))  # 至少500字或目标字数的70%
+                is_content_complete = _check_content_completeness(full_content, target_word_count, min_acceptable_words)
+
+                if not is_content_complete:
+                    logger.warning(f"⚠️ 章节内容不完整: 目标{target_word_count}字, 实际{len(full_content)}字, 尝试重新生成...")
+                    yield await tracker.saving("内容不完整，尝试重新生成...", 0.2)
+
+                    try:
+                        # 重新生成内容（使用简化的提示词）
+                        retry_content = await _retry_generate_chapter_content(
+                            user_ai_service, prompt, system_prompt_with_style, custom_model,
+                            target_word_count, full_content
+                        )
+                        full_content = retry_content
+                        logger.info(f"✅ 重新生成成功: {len(full_content)}字 (原{len(full_content)}字)")
+                    except RetryGenerationFailed as e:
+                        logger.warning(f"⚠️ 重新生成失败: {str(e)}，使用原始内容")
+                        # 继续使用原始内容，但记录警告
+                        yield await tracker.saving(f"重新生成失败: {str(e)}", 0.2)
+
                 # === 保存阶段 ===
                 yield await tracker.saving("正在保存章节...", 0.3)
-                
+
+                # 检查内容完整性，如果不完整则尝试修复
+                min_acceptable_words = max(500, int(target_word_count * 0.7))
+                if not _check_content_completeness(full_content, target_word_count, min_acceptable_words):
+                    logger.warning(f"⚠️ 章节内容不完整，尝试修复结尾...")
+
+                    # 构建修复上下文
+                    repair_context = f"""
+                    项目: {project.title}
+                    章节: 第{current_chapter.chapter_number}章《{current_chapter.title}》
+                    大纲: {chapter_context.chapter_outline[:200]}...
+                    """
+
+                    # 尝试修复
+                    try:
+                        full_content = await _fix_incomplete_ending(
+                            ai_service=user_ai_service,
+                            incomplete_content=full_content,
+                            target_word_count=target_word_count,
+                            context=repair_context,
+                            model=custom_model or "gpt-4"
+                        )
+                        logger.info(f"✅ 章节结尾修复成功")
+                    except Exception as repair_error:
+                        logger.warning(f"⚠️ 章节结尾修复失败: {str(repair_error)}")
+                        # 即使修复失败，也继续保存，但记录警告
+
                 # 更新章节内容到数据库
                 old_word_count = current_chapter.word_count or 0
                 current_chapter.content = full_content
@@ -2929,13 +2996,34 @@ async def generate_single_chapter_for_batch(
 确保在整个章节创作过程中始终保持风格的一致性。"""
         logger.info(f"✅ 批量生成 - 已将写作风格注入系统提示词（{len(style_content)}字符）")
     
-    # 🔢 计算 max_tokens 限制（批量生成）
-    # 中文字符约 1.5-2 个 token，使用 2.5 倍系数确保有足够空间完成段落
-    # 同时设置上限防止过长，下限确保基本可用
-    calculated_max_tokens = int(target_word_count * 3)
-    calculated_max_tokens = max(2000, min(calculated_max_tokens, 16000))  # 限制在 2000-16000 之间
-    logger.info(f"📊 批量生成 - 目标字数: {target_word_count}, 计算 max_tokens: {calculated_max_tokens}")
-    
+    # 🔢 计算安全的 max_tokens 限制（批量生成）
+    # 使用更保守的估算，确保有足够空间生成完整章节
+    calculated_max_tokens = _calculate_safe_max_tokens(
+        target_word_count=target_word_count,
+        prompt_length=len(prompt),
+        model=model_name
+    )
+    calculated_max_tokens = max(4000, min(calculated_max_tokens, 25000))  # 设置合理范围
+    logger.info(f"📊 批量生成 - 目标字数: {target_word_count}, 安全 max_tokens: {calculated_max_tokens}")
+
+    # === Token预警检查（批量生成）===
+    model_name = custom_model or "gpt-4"
+    context_info = f"项目: {project.title}, 章节: 第{chapter.chapter_number}章"
+
+    # 估算token使用量
+    token_estimate = _estimate_token_usage(prompt, context_info, target_word_count, model_name)
+
+    # 检查token是否充足（预留20%缓冲）
+    if token_estimate["usage_percentage"] > 80:
+        error_msg = f"❌ Token不足: 预估使用{token_estimate['total_tokens']}token，超过模型限制({token_estimate['model_limit']})的80%"
+        logger.error(error_msg)
+        # 标记章节为失败状态
+        chapter.status = "failed"
+        chapter.content = f"【生成中断】{error_msg}"
+        return None
+
+    logger.info(f"✅ Token充足: 预估使用{token_estimate['total_tokens']}token，占模型限制的{token_estimate['usage_percentage']:.1f}%")
+
     # 非流式生成内容
     full_content = ""
     # 准备生成参数
@@ -2953,18 +3041,95 @@ async def generate_single_chapter_for_batch(
     # 批量生成中的流式生成（非SSE，不需要修改进度显示）
     async for chunk in ai_service.generate_text_stream(**generate_kwargs):
         full_content += chunk
-    
+
+    # 内容完整性检查（批量生成）
+    min_acceptable_words = max(500, int(target_word_count * 0.7))  # 至少500字或目标字数的70%
+    is_content_complete = _check_content_completeness(full_content, target_word_count, min_acceptable_words)
+
+    if not is_content_complete:
+        logger.warning(f"⚠️ 批量生成 - 章节内容不完整: 目标{target_word_count}字, 实际{len(full_content)}字")
+
+        # 尝试修复不完整的结尾
+        try:
+            # 构建修复上下文
+            repair_context = f"""
+            项目: {project.title}
+            章节: 第{chapter.chapter_number}章《{chapter.title}》
+            批量生成模式
+            """
+
+            # 尝试修复
+            full_content = await _fix_incomplete_ending(
+                ai_service=ai_service,
+                incomplete_content=full_content,
+                target_word_count=target_word_count,
+                context=repair_context,
+                model=custom_model or "gpt-4"
+            )
+
+            # 重新检查完整性
+            is_content_complete = _check_content_completeness(full_content, target_word_count, min_acceptable_words)
+            if is_content_complete:
+                logger.info(f"✅ 批量生成 - 章节结尾修复成功")
+            else:
+                logger.warning(f"⚠️ 批量生成 - 章节结尾修复后仍然不完整")
+
+        except Exception as repair_error:
+            logger.warning(f"⚠️ 批量生成 - 章节结尾修复失败: {str(repair_error)}")
+            # 继续使用原始内容
+
+        # 检查token是否充足，如果充足则重新生成
+        model_name = custom_model or "gpt-4"
+        context_info = f"项目: {project.title}, 章节: 第{chapter.chapter_number}章"
+
+        # 估算token使用量
+        token_estimate = _estimate_token_usage(prompt, context_info, target_word_count, model_name)
+
+        if token_estimate["remaining_tokens"] > 1000:  # 预留1000token缓冲
+            logger.info(f"✅ Token充足 ({token_estimate['remaining_tokens']}剩余)，尝试重新生成...")
+
+            try:
+                # 重新生成内容
+                retry_content = await _retry_generate_chapter_content(
+                    ai_service, prompt, system_prompt_with_style, custom_model,
+                    target_word_count, full_content
+                )
+                full_content = retry_content
+                logger.info(f"✅ 重新生成成功: {len(full_content)}字 (原{len(full_content)}字)")
+                # 重新检查内容完整性
+                is_content_complete = _check_content_completeness(full_content, target_word_count, min_acceptable_words)
+            except RetryGenerationFailed as e:
+                logger.warning(f"⚠️ 重新生成失败: {str(e)}，保持原始内容")
+                # 保持原始内容，但记录警告
+        else:
+            logger.error(f"❌ Token不足 ({token_estimate['remaining_tokens']}剩余)，无法重新生成，中断本章生成")
+            # 标记章节为失败状态
+            chapter.status = "failed"
+            chapter.content = f"{full_content}\n\n【生成中断】Token不足，无法生成完整章节。"
+            # 不更新项目字数，因为内容不完整
+            is_content_complete = False
+            # 继续执行后续的保存逻辑，但状态为failed
+
     # 更新章节内容到数据库（使用锁保护）
     async with write_lock:
         old_word_count = chapter.word_count or 0
         chapter.content = full_content
-        new_word_count = len(full_content)
-        chapter.word_count = new_word_count
-        chapter.status = "completed"
-        
-        # 更新项目字数
-        project.current_words = project.current_words - old_word_count + new_word_count
-        
+
+        # 只有内容完整时才更新字数和状态为completed
+        if is_content_complete:
+            new_word_count = len(full_content)
+            chapter.word_count = new_word_count
+            chapter.status = "completed"
+
+            # 更新项目字数
+            project.current_words = project.current_words - old_word_count + new_word_count
+
+            logger.info(f"✅ 单章节生成完成: 第{chapter.chapter_number}章，共 {new_word_count} 字")
+        else:
+            # 内容不完整，标记为failed状态，不更新项目字数
+            chapter.status = "failed"
+            logger.warning(f"⚠️ 章节生成失败: 第{chapter.chapter_number}章，内容不完整 ({len(full_content)}字)")
+
         # 记录生成历史
         history = GenerationHistory(
             project_id=chapter.project_id,
@@ -2974,11 +3139,9 @@ async def generate_single_chapter_for_batch(
             model="default"
         )
         db_session.add(history)
-        
+
         await db_session.commit()
         await db_session.refresh(chapter)
-    
-    logger.info(f"✅ 单章节生成完成: 第{chapter.chapter_number}章，共 {new_word_count} 字")
     
     # 生成简短摘要返回
     summary_preview = full_content[:300].replace('\n', ' ') if full_content else ""
@@ -3807,4 +3970,432 @@ async def apply_partial_regenerate(
         "old_word_count": old_word_count,
         "message": "局部重写已应用"
     }
+
+
+# ==================== 辅助方法 ====================
+
+def _check_paragraph_completeness(paragraph: str) -> bool:
+    """
+    检查段落是否完整
+
+    Args:
+        paragraph: 段落内容
+
+    Returns:
+        bool: 段落是否完整
+    """
+    if not paragraph:
+        return False
+
+    # 移除空白字符
+    trimmed = paragraph.strip()
+    if not trimmed:
+        return False
+
+    # 检查是否以完整标点结尾
+    last_char = trimmed[-1]
+    if last_char in ['。', '！', '？', '…', '.', '!', '?', '」', '』', '）', ')', '】', '》']:
+        return True
+
+    # 如果是对话结尾，检查引号是否闭合
+    if trimmed.endswith(('"', "'", '「', '『')):
+        return False
+
+    # 检查段落长度和结构
+    if len(trimmed) < 30:
+        # 短段落需要更严格的检查
+        # 检查是否包含常见的不完整结构
+        incomplete_patterns = [
+            r'[，,；;：:]$',  # 以逗号、分号、冒号结尾
+            r'[和与跟同及以及]$',  # 以连词结尾
+            r'[的地得]$',  # 以助词结尾
+        ]
+        import re
+        for pattern in incomplete_patterns:
+            if re.search(pattern, trimmed):
+                return False
+
+    # 默认认为完整（保守策略）
+    return True
+
+
+def _check_content_completeness(content: str, target_word_count: int, min_acceptable_words: int) -> bool:
+    """
+    检查章节内容是否完整
+
+    Args:
+        content: 生成的章节内容
+        target_word_count: 目标字数
+        min_acceptable_words: 最小可接受字数
+
+    Returns:
+        bool: 内容是否完整
+    """
+    if not content or len(content.strip()) == 0:
+        return False
+
+    actual_word_count = len(content)
+
+    # 1. 检查是否达到最小可接受字数
+    if actual_word_count < min_acceptable_words:
+        logger.warning(f"❌ 内容过短: {actual_word_count}字 < 最小要求{min_acceptable_words}字")
+        return False
+
+    # 2. 检查是否达到目标字数的80%
+    if actual_word_count < int(target_word_count * 0.8):
+        logger.warning(f"❌ 内容不足: {actual_word_count}字 < 目标80%({int(target_word_count * 0.8)}字)")
+        return False
+
+    # 3. 检查内容是否以完整句子结束（增强版检查）
+    trimmed_content = content.strip()
+    if trimmed_content:
+        # 检查是否以常见标点结尾（句号、问号、感叹号、省略号）
+        last_char = trimmed_content[-1]
+        if last_char not in ['。', '！', '？', '…', '.', '!', '?', '」', '』', '）', ')', '】', '》']:
+            # 如果不是标点结尾，进行更严格的检查
+            paragraphs = trimmed_content.split('\n')
+            if paragraphs:
+                last_paragraph = paragraphs[-1].strip()
+
+                # 检查最后一段是否完整
+                is_last_paragraph_complete = _check_paragraph_completeness(last_paragraph)
+                if not is_last_paragraph_complete:
+                    logger.warning(f"⚠️ 内容可能不完整: 最后一段不完整 ({len(last_paragraph)}字)")
+                    return False
+
+                # 额外检查：如果最后一段很短且没有标点，很可能不完整
+                if len(last_paragraph) < 50 and last_char not in ['。', '！', '？', '.', '!', '?']:
+                    # 检查最后一段是否包含常见的不完整标记
+                    incomplete_indicators = ['说道', '心想', '觉得', '认为', '说道：', '心想：', '觉得：', '认为：']
+                    for indicator in incomplete_indicators:
+                        if indicator in last_paragraph[-20:]:  # 检查最后20个字符
+                            logger.warning(f"⚠️ 内容可能不完整: 最后一段包含不完整标记 '{indicator}'")
+                            return False
+
+    # 4. 检查内容是否包含明显的截断标记
+    truncation_indicators = ['...', '……', '未完待续', '待续', '（未完）', '(未完)', '【未完】', '[未完]']
+    for indicator in truncation_indicators:
+        if indicator in trimmed_content[-50:]:  # 检查最后50个字符
+            logger.warning(f"⚠️ 内容包含截断标记: {indicator}")
+            return False
+
+    # 5. 检查是否以不完整的对话或引号结束
+    if trimmed_content.endswith(('"', "'", '「', '『', '（', '(', '【', '[')):
+        logger.warning(f"⚠️ 内容以未闭合的引号或括号结束")
+        return False
+
+    logger.info(f"✅ 内容完整性检查通过: {actual_word_count}字 (目标{target_word_count}字)")
+    return True
+
+
+def _estimate_token_usage(prompt: str, context: str, target_word_count: int, model: str = "gpt-4") -> dict:
+    """
+    估算token使用量
+
+    Args:
+        prompt: 提示词内容
+        context: 上下文内容
+        target_word_count: 目标字数
+        model: AI模型名称
+
+    Returns:
+        dict: 包含各项token估算和总token数
+    """
+    # 简单的token估算规则（近似值）
+    # 中文：1个汉字 ≈ 2-3 tokens
+    # 英文：1个单词 ≈ 1.3 tokens
+    # 标点符号：每个 ≈ 1 token
+
+    # 估算输入token
+    total_chars = len(prompt) + len(context)
+    # 假设70%是中文，30%是英文/标点
+    chinese_chars = int(total_chars * 0.7)
+    english_chars = total_chars - chinese_chars
+
+    # 中文：1字符 ≈ 2.5 tokens，英文：1字符 ≈ 0.8 tokens
+    input_tokens_estimate = int(chinese_chars * 2.5 + english_chars * 0.8)
+
+    # 估算输出token（基于目标字数）
+    # 目标字数主要是中文，1字 ≈ 2.5 tokens
+    output_tokens_estimate = int(target_word_count * 2.5)
+
+    # 系统预留token（思考过程等）
+    system_tokens_estimate = 1000
+
+    total_tokens_estimate = input_tokens_estimate + output_tokens_estimate + system_tokens_estimate
+
+    # 常见模型的上下文限制（单位：tokens）
+    model_limits = {
+        "gpt-4": 8192,
+        "gpt-4-32k": 32768,
+        "gpt-4o": 128000,
+        "gpt-4o-mini": 128000,
+        "gpt-3.5-turbo": 16385,
+        "claude-3-opus": 200000,
+        "claude-3-sonnet": 200000,
+        "claude-3-haiku": 200000,
+        "claude-2": 100000,
+        "gemini-pro": 32768,
+        "gemini-1.5-pro": 1000000,
+    }
+
+    model_limit = model_limits.get(model, 8192)  # 默认8192
+
+    return {
+        "input_tokens": input_tokens_estimate,
+        "output_tokens": output_tokens_estimate,
+        "system_tokens": system_tokens_estimate,
+        "total_tokens": total_tokens_estimate,
+        "model_limit": model_limit,
+        "remaining_tokens": model_limit - total_tokens_estimate,
+        "usage_percentage": (total_tokens_estimate / model_limit) * 100 if model_limit > 0 else 100
+    }
+
+
+def _calculate_safe_max_tokens(target_word_count: int, prompt_length: int, model: str = "gpt-4") -> int:
+    """
+    计算安全的max_tokens值，确保有足够空间生成完整内容
+
+    Args:
+        target_word_count: 目标字数
+        prompt_length: 提示词长度（字符数）
+        model: 模型名称
+
+    Returns:
+        int: 安全的max_tokens值
+    """
+    # 模型上下文限制
+    model_limits = {
+        "gpt-4": 8192,
+        "gpt-4-32k": 32768,
+        "gpt-4o": 128000,
+        "gpt-4o-mini": 128000,
+        "gpt-3.5-turbo": 16385,
+        "claude-3-opus": 200000,
+        "claude-3-sonnet": 200000,
+        "claude-3-haiku": 200000,
+    }
+
+    model_limit = model_limits.get(model, 8192)
+
+    # 估算输入token（保守估计：1中文字符≈3 tokens）
+    input_tokens_estimate = int(prompt_length * 3)
+
+    # 估算输出token（保守估计：1中文字符≈3.5 tokens，预留更多空间）
+    output_tokens_estimate = int(target_word_count * 3.5)
+
+    # 系统预留token（思考过程、工具调用等）
+    system_tokens_estimate = 1500
+
+    total_estimate = input_tokens_estimate + output_tokens_estimate + system_tokens_estimate
+
+    # 确保不超过模型限制的70%（预留30%缓冲）
+    safe_limit = int(model_limit * 0.7)
+
+    if total_estimate > safe_limit:
+        logger.warning(f"⚠️ Token估算超过安全限制: {total_estimate} > {safe_limit}")
+        # 调整输出token，确保不超过安全限制
+        adjusted_output = safe_limit - input_tokens_estimate - system_tokens_estimate
+        if adjusted_output < 1000:
+            raise ValueError(f"Token不足: 可用输出token仅{adjusted_output}")
+        return adjusted_output
+
+    return output_tokens_estimate
+
+
+class RetryGenerationFailed(Exception):
+    """重试生成失败异常"""
+    pass
+
+
+async def _retry_generate_chapter_content(
+    ai_service,
+    original_prompt: str,
+    system_prompt: Optional[str],
+    custom_model: Optional[str],
+    target_word_count: int,
+    previous_content: str
+) -> str:
+    """
+    重新生成章节内容（增强版）
+
+    Args:
+        ai_service: AI服务实例
+        original_prompt: 原始提示词
+        system_prompt: 系统提示词
+        custom_model: 自定义模型
+        target_word_count: 目标字数
+        previous_content: 之前生成的内容
+
+    Returns:
+        重新生成的内容
+
+    Raises:
+        RetryGenerationFailed: 如果重试生成的内容没有改善或失败
+    """
+    try:
+        # 分析之前内容的问题
+        previous_issues = []
+        min_acceptable = max(500, int(target_word_count * 0.7))
+        if not _check_content_completeness(previous_content, target_word_count, min_acceptable):
+            previous_issues.append("内容不完整")
+
+        # 检查是否以不完整句子结束
+        trimmed = previous_content.strip()
+        if trimmed:
+            last_char = trimmed[-1]
+            if last_char not in ['。', '！', '？', '…', '.', '!', '?']:
+                previous_issues.append("句子不完整")
+
+        # 创建增强的提示词
+        issues_text = "、".join(previous_issues) if previous_issues else "未知问题"
+        enhanced_prompt = f"""{original_prompt}
+
+【重要补充要求 - 重新生成】
+1. 必须生成完整的章节内容，不能中途截断
+2. 目标字数：{target_word_count}字（必须达到）
+3. 确保以完整的句子结束（以句号、问号、感叹号等标点结尾）
+4. 避免在对话、描述或思考中途结束
+5. 上次生成的问题：{issues_text}
+
+请生成完整的章节内容："""
+
+        # 使用安全max_tokens计算，并增加50%空间
+        calculated_max_tokens = _calculate_safe_max_tokens(
+            target_word_count=target_word_count,
+            prompt_length=len(enhanced_prompt),
+            model=custom_model or "gpt-4"
+        )
+        # 增加50%空间用于重新生成
+        calculated_max_tokens = int(calculated_max_tokens * 1.5)
+        calculated_max_tokens = max(5000, min(calculated_max_tokens, 30000))
+
+        generate_kwargs = {
+            "prompt": enhanced_prompt,
+            "system_prompt": system_prompt,
+            "tool_choice": "required",
+            "max_tokens": calculated_max_tokens
+        }
+
+        if custom_model:
+            generate_kwargs["model"] = custom_model
+
+        # 重新生成内容
+        retry_content = ""
+        async for chunk in ai_service.generate_text_stream(**generate_kwargs):
+            retry_content += chunk
+
+        if not retry_content or len(retry_content.strip()) == 0:
+            logger.error("❌ 重新生成失败: 生成内容为空")
+            raise RetryGenerationFailed("重新生成失败: 生成内容为空")
+
+        # 检查重新生成的内容是否改善
+        min_acceptable = max(500, int(target_word_count * 0.7))
+        is_complete = _check_content_completeness(retry_content, target_word_count, min_acceptable)
+
+        if not is_complete:
+            logger.warning(f"⚠️ 重新生成后内容仍然不完整: {len(retry_content)}字")
+            raise RetryGenerationFailed(f"重新生成后内容仍然不完整: {len(retry_content)}字")
+
+        if len(retry_content) < int(target_word_count * 0.8):
+            logger.warning(f"⚠️ 重新生成后内容仍然过短: {len(retry_content)}字 < 目标80%")
+            raise RetryGenerationFailed(f"重新生成后内容仍然过短: {len(retry_content)}字")
+
+        logger.info(f"✅ 重新生成成功: {len(retry_content)}字 (原{len(previous_content)}字)，完整性检查通过")
+        return retry_content
+
+    except RetryGenerationFailed:
+        raise  # 重新抛出这个异常
+    except Exception as e:
+        logger.error(f"❌ 重新生成失败: {str(e)}")
+        raise RetryGenerationFailed(f"重新生成失败: {str(e)}")
+
+
+async def _fix_incomplete_ending(
+    ai_service,
+    incomplete_content: str,
+    target_word_count: int,
+    context: str,
+    model: str = "gpt-4"
+) -> str:
+    """
+    修复不完整的章节结尾
+
+    Args:
+        ai_service: AI服务实例
+        incomplete_content: 不完整的内容
+        target_word_count: 目标字数
+        context: 章节上下文（大纲、角色等）
+        model: 模型名称
+
+    Returns:
+        修复后的完整内容
+    """
+    # 提取最后一段（可能不完整）
+    paragraphs = incomplete_content.strip().split('\n')
+    last_paragraph = paragraphs[-1].strip() if paragraphs else ""
+
+    # 构建修复提示词
+    fix_prompt = f"""请修复以下章节的结尾，使其成为一个完整的句子：
+
+章节上下文：
+{context}
+
+当前内容（最后一段不完整）：
+{last_paragraph}
+
+要求：
+1. 保持原文风格和语气
+2. 补充完整句子，使其自然结束
+3. 添加适当的标点结尾（句号、问号、感叹号等）
+4. 不要改变前文内容
+5. 修复后的段落长度控制在{len(last_paragraph) + 50}字以内
+
+修复后的完整段落："""
+
+    try:
+        # 生成修复内容
+        fix_content = ""
+        async for chunk in ai_service.generate_text_stream(
+            prompt=fix_prompt,
+            model=model,
+            max_tokens=500  # 修复不需要太多token
+        ):
+            fix_content += chunk
+
+        fix_content = fix_content.strip()
+
+        # 清理输出（移除可能的前后缀）
+        prefixes_to_remove = [
+            "修复后：", "修复后:", "修复：", "修复:",
+            "完整段落：", "完整段落:",
+            "修复后的段落：", "修复后的段落:"
+        ]
+        for prefix in prefixes_to_remove:
+            if fix_content.startswith(prefix):
+                fix_content = fix_content[len(prefix):].strip()
+                break
+
+        # 移除首尾可能的引号
+        if (fix_content.startswith('"') and fix_content.endswith('"')) or \
+           (fix_content.startswith("'") and fix_content.endswith("'")):
+            fix_content = fix_content[1:-1]
+        if (fix_content.startswith('「') and fix_content.endswith('」')) or \
+           (fix_content.startswith('『') and fix_content.endswith('』')):
+            fix_content = fix_content[1:-1]
+
+        # 替换最后一段
+        if paragraphs:
+            paragraphs[-1] = fix_content
+            fixed_content = '\n'.join(paragraphs)
+        else:
+            fixed_content = fix_content
+
+        logger.info(f"✅ 章节结尾修复完成: 原{len(incomplete_content)}字 -> 修复后{len(fixed_content)}字")
+        return fixed_content
+
+    except Exception as e:
+        logger.error(f"❌ 章节结尾修复失败: {str(e)}")
+        # 如果修复失败，至少添加一个句号
+        return incomplete_content + "。"
 

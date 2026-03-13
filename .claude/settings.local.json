@@ -32,7 +32,11 @@
       "Bash(git commit -m \"$\\(cat <<''EOF''\nfeat: 增加生成设置功能，章节数及每章字数全局可配置\n\n新增设置页\"生成设置\"Tab，支持配置默认章节数\\(60\\)和每章字数\\(3000\\)。\n该设置全局生效于创建项目、大纲管理、章节管理和灵感创作页面。\n同时移除项目创建向导中的装饰性交互元素，简化UI。\n\nCo-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>\nEOF\n\\)\")",
       "Bash(git push)",
       "Bash(ipconfig:*)",
-      "Bash(findstr:*)"
+      "Bash(findstr:*)",
+      "Bash(python -m py_compile:*)",
+      "Bash(python:*)",
+      "Bash(cat:*)",
+      "Bash(find:*)"
     ]
   }
 }
